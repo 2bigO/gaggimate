@@ -719,8 +719,32 @@ Customizations for this DeLonghi Stilosa live on branch **`keyvan-stilosa`** whi
    - **Instant A/B escape hatch (no reflash):** set a negative `Kd` (e.g. `pid=28,0.015,-896,0.30`) to bypass `StilosaThermalController` and revert to stock `SimplePID` (using `|Kd|`).
 2. **Local Wireless Push (`POST /api/ota/upload?cp=display|controller` in `WebUIPlugin.cpp`, PR #1136):**
    - Gated behind default-off NVS setting `localOtaEnabled` (`403` when off). Toggle in **Settings → System & Updates** or enable via `curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "localOtaEnabled=true"`.
-   - Streams `display` images directly to the inactive ESP32 OTA partition (`esp_ota_*`) and reboots.
-   - Stages `controller` images to `/board-firmware.bin` on LittleFS and streams them wirelessly over BLE to `GaggiMate Pro Rev 1.1` via `ControllerOTA::flashLocalFile()` (`evt:ota-progress` phase `3` → `4`).
+   - `POST /api/ota/upload?cp=display` streams the display image directly to the inactive ESP32 OTA partition (`esp_ota_*`), sets the boot partition, and reboots (`200` + `{"ok":true,"component":"display","restarting":true}`).
+   - `POST /api/ota/upload?cp=controller` writes the controller image to LittleFS staging file `/board-firmware.bin.tmp`, renames it to `/board-firmware.bin` (`CONTROLLER_FIRMWARE_PATH` in `lib/OTA/src/ControllerOTA.h:9`), returns `202` + `{"ok":true,"component":"controller","status":"flashing_over_link"}`, then `WebUIPlugin::loop()` sets `localControllerOtaPending` and calls `ota->flashLocalController(...)` → `ControllerOTA::flashLocalFile()` → `transfer()` over the active BLE `OtaSender` (`evt:ota-progress` phase `3` controller FW → phase `4` finished, or `5` failed).
+   - The controller must be powered and BLE link up (`lnk=ble`, `sys=ready`, no active process) before the controller push. USB-C to the display is only needed for the one-time display bootstrap or recovery; wireless pushes need no USB-C.
+   - Built controller binary path: `.pio/build/controller/firmware.bin`; `scripts/release.sh` copies it to `board-firmware.bin` for release bundles.
+
+### Local Wireless OTA Upload Flow (verified on `v1.10.1-stilosa.2`)
+1. Ensure display is booted and `sys.s == "ready"`; controller powered and BLE link up (`lnk=ble`).
+2. Enable local upload endpoint:
+   `curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "localOtaEnabled=true" | jq '{localOtaEnabled}'`
+3. Upload controller firmware with explicit binary Content-Type:
+   `curl -4 -sS -m 60 -H 'Content-Type: application/octet-stream' -X POST --data-binary @.pio/build/controller/firmware.bin "${GM_URL}/api/ota/upload?cp=controller" | jq .`
+   Expected HTTP `202`: `{"ok":true,"component":"controller","status":"flashing_over_link"}`. The endpoint returns before BLE transfer completes; monitor `evt:ota-progress` via `/ws` (`phase=3` controller FW, `phase=4` finished, `phase=5` failed).
+4. Verify completion with `req:ota-settings`:
+   - `displayVersion` and `controllerVersion` should both be the built tag (e.g. `v1.10.1-stilosa.2`), `updating=false`, `controllerTaskHealth=true`.
+   - `spiffsUsed` diagnostic: baseline ~135,168 B; while controller image is staged ~876,544 B (baseline + 737,696 B firmware); after successful flash it returns to baseline because `flashLocalFile()` removes `/board-firmware.bin`.
+5. Apply tuned PID gains after controller flash:
+   `curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "pid=160,0.40,0,0.75" | jq '{pid}'`
+6. For display updates, use the same endpoint with `cp=display` and `-H 'Content-Type: application/octet-stream'`; response `200` triggers reboot.
+
+### Gotchas
+- **Content-Type gotcha (critical):** `curl --data-binary` defaults to `Content-Type: application/x-www-form-urlencoded`. ESPAsyncWebServer's `WebRequest.cpp` treats that as a plain POST and parses form chars instead of invoking the binary body callback (`handleLocalOtaUploadBody`), so uploads stall around ~134 KB / can end with `curl: (56) Recv failure: Connection reset by peer`. Always send `-H 'Content-Type: application/octet-stream'` (the web UI does this in `web/src/pages/Settings/tabs/SystemTab.jsx`).
+- **Controller power/BLE gotcha:** if the controller is unplugged/powered off, `ControllerOTA::flashLocalFile()` sees `sender->isLinkUp() == false` and fails before transfer. USB-C to display does not power the controller. Plug the machine into power and confirm BLE link before retrying.
+- **Active process / update guard:** upload returns `409` if `controller->isActive()` or `updating || localControllerOtaPending`; stop active process and wait for `updating=false`.
+- **Image validation:** body must start with ESP32 image magic `0xE9` and be non-empty; otherwise `400`/`500` error JSON.
+- **`cp` must be `display` or `controller`**; anything else returns `400`.
+- **UI label gibberish:** the embedded web UI in this branch can show garbled labels (e.g. `pdOr5g`) in Settings; this is cosmetic and does not affect the upload API. Leave as-is unless fixing web UI localization/build.
 
 ### Tagging, Building & Pushing Patches
 Use semver tags `v<upstream-next-patch>-stilosa.<N>` (e.g. `v1.10.1-stilosa.1` on top of `v1.10.0`). Because `v1.10.1-stilosa.1 > v1.10.0` and `< v1.10.1` / `v1.11.0`, upstream `v1.10.0` won't trigger a false update badge while real upstream releases still show as available.
@@ -751,11 +775,12 @@ uvx --from platformio pio run -e display -t upload
 curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "localOtaEnabled=true" | jq '{localOtaEnabled}'
 
 #     Push controller over Wi-Fi -> BLE (~30s; monitor via evt:ota-progress):
-curl -4 -sS -X POST --data-binary @.pio/build/controller/firmware.bin \
+#     IMPORTANT: use binary Content-Type; curl's default form-urlencoded stalls the upload.
+curl -4 -sS -m 60 -H 'Content-Type: application/octet-stream' -X POST --data-binary @.pio/build/controller/firmware.bin \
   "${GM_URL}/api/ota/upload?cp=controller" | jq .
 
 #     Push display over Wi-Fi (reboots automatically):
-curl -4 -sS -X POST --data-binary @.pio/build/display/firmware.bin \
+curl -4 -sS -m 60 -H 'Content-Type: application/octet-stream' -X POST --data-binary @.pio/build/display/firmware.bin \
   "${GM_URL}/api/ota/upload?cp=display" | jq .
 
 # 6. Apply recommended Stilosa observer gains after flashing controller:

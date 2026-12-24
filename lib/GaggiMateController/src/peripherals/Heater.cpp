@@ -46,6 +46,9 @@ void Heater::loop() {
 
     if (sensor->isErrorState() || setpoint <= 0.0f) {
         simplePid->setMode(SimplePID::Control::manual);
+        stilosaCtrl.reset();
+        lastStilosaTickMs = 0;
+        output = 0.0f;
         requestOutput(false);
         temperature = sensor->read();
         return;
@@ -63,16 +66,28 @@ void Heater::setSetpoint(float setpoint) {
 }
 
 void Heater::setTunings(float Kp, float Ki, float Kd) {
-    if (simplePid->getKp() != Kp || simplePid->getKi() != Ki || simplePid->getKd() != Kd) {
-        simplePid->setControllerPIDGains(Kp, Ki, Kd, 0.0f);
+    // Negative Kd acts as an instant A/B escape hatch to fall back to stock SimplePID (using |Kd|).
+    const bool wantStock = (Kd < 0.0f);
+    const float effectiveKd = wantStock ? -Kd : Kd;
+    if (useStockSimplePid != wantStock || simplePid->getKp() != Kp || simplePid->getKi() != Ki ||
+        simplePid->getKd() != effectiveKd) {
+        useStockSimplePid = wantStock;
+        simplePid->setControllerPIDGains(Kp, Ki, effectiveKd, 0.0f);
         simplePid->reset();
-        ESP_LOGV(LOG_TAG, "Set tunings to Kp: %f, Ki: %f, Kd: %f", Kp, Ki, Kd);
+        stilosaCtrl.setGains(Kp, Ki, effectiveKd);
+        stilosaCtrl.reset();
+        lastStilosaTickMs = 0;
+        ESP_LOGI(LOG_TAG, "Set tunings (%s): Kp=%.3f, Ki=%.3f, Kd=%.3f",
+                 useStockSimplePid ? "stock-SimplePID" : "Stilosa-DOB", Kp, Ki, effectiveKd);
     }
 }
 
 void Heater::stop() {
     autotuning = false;
     setSetpoint(0.0f);
+    stilosaCtrl.reset();
+    lastStilosaTickMs = 0;
+    output = 0.0f;
     requestOutput(false); // cut the relay now instead of on the heater task's next tick
 }
 
@@ -101,11 +116,13 @@ void Heater::loopPid() {
     softPwm(TUNER_OUTPUT_SPAN);
     temperature = sensor->read();
 
-    // Calculate and set disturbance feedforward BEFORE PID update
-    // Only apply thermal feedforward when Kf>0, valve is open, and water is flowing
-    if (combinedKff > 0.0f && pumpFlowRate && *pumpFlowRate > 0.01f && valveStatus && *valveStatus != 0) {
-        float currentFlowRate = *pumpFlowRate; // Use raw flow rate for fast response
-        float disturbanceGain = calculateDisturbanceFeedforwardGain();
+    const bool valveOpen = (valveStatus != nullptr && *valveStatus != 0);
+    const float flowRate = (pumpFlowRate != nullptr) ? *pumpFlowRate : 0.0f;
+
+    // Calculate disturbance feedforward when Kf>0, valve is open, and water is flowing
+    float disturbanceGain = 0.0f;
+    if (combinedKff > 0.0f && flowRate > 0.01f && valveOpen) {
+        disturbanceGain = calculateDisturbanceFeedforwardGain();
 
         // Apply smoothed temperature-based safety scaling
         float tempError = temperature - setpoint;
@@ -117,16 +134,21 @@ void Heater::loopPid() {
         lastSafetyFactor = safetyFactor;
 
         disturbanceGain *= safetyFactor;
-
-        // Set the disturbance feedforward in SimplePID
-        simplePid->setDisturbanceFeedforward(currentFlowRate, disturbanceGain);
-
-    } else {
-        simplePid->setDisturbanceFeedforward(0.0f, 0.0f);
     }
 
-    // Now run PID with proper feedforward integrated
-    bool pidUpdated = simplePid->update();
+    bool pidUpdated = false;
+    if (useStockSimplePid) {
+        simplePid->setDisturbanceFeedforward(disturbanceGain > 0.0f ? flowRate : 0.0f, disturbanceGain);
+        pidUpdated = simplePid->update();
+    } else {
+        const unsigned long now = millis();
+        if (lastStilosaTickMs == 0 || (now - lastStilosaTickMs) >= static_cast<unsigned long>(TUNER_OUTPUT_SPAN)) {
+            lastStilosaTickMs = now;
+            const float distFFOut = flowRate * disturbanceGain;
+            output = stilosaCtrl.step(temperature, setpoint, flowRate, valveOpen, incomingWaterTemp, distFFOut);
+            pidUpdated = true;
+        }
+    }
 
     if (pidUpdated) {
         plot(output, 1.0f, 1);

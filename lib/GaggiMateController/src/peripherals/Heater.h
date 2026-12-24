@@ -2,6 +2,7 @@
 #define HEATER_H
 #include "Autotune/Autotune.h"
 #include "Max31855Thermocouple.h"
+#include "StilosaThermalController.h"
 #include "TemperatureSensor.h"
 #include <SimplePID/SimplePID.h>
 #include <atomic>
@@ -59,6 +60,9 @@ class Heater {
     xTaskHandle taskHandle;
     std::unique_ptr<SimplePID> simplePid;
     std::unique_ptr<Autotune> autotuner;
+    StilosaThermalController stilosaCtrl{TUNER_OUTPUT_SPAN};
+    unsigned long lastStilosaTickMs = 0;
+    bool useStockSimplePid = false;
 
     heater_error_callback_t error_callback;
     pid_result_callback_t pid_callback;

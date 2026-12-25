@@ -21,21 +21,30 @@ struct SyntheticStilosaPlant {
     float a_gb = 0.0045f;
     float a_ba = 0.00025f;
     float t_amb = 22.0f;
+    size_t dead_time_s = 0;
 
     float q = 0.0f;
     float tb = 22.0f;
     float tg = 22.0f;
     float ts = 22.0f;
+    std::deque<float> u_delay;
 
     void init(float t0, float tg0, float initU = 0.0f) {
         q = initU;
         tb = t0;
         tg = tg0;
         ts = t0;
+        u_delay.assign(dead_time_s, initU);
     }
 
     void step1s(float uCmd, float flowMlPerSec = 0.0f) {
-        const float u = std::clamp(uCmd, 0.0f, 1.0f);
+        const float uIn = std::clamp(uCmd, 0.0f, 1.0f);
+        float u = uIn;
+        if (dead_time_s > 0) {
+            u_delay.push_back(uIn);
+            u = u_delay.front();
+            u_delay.pop_front();
+        }
         const float flowK = flowMlPerSec > 0.01f ? (flowMlPerSec * 4.184f / 1135.0f) : 0.0f;
         constexpr int N = 10;
         constexpr float H = 0.1f;
@@ -144,6 +153,47 @@ void test_flush_disturbance_recovery_no_overshoot() {
     TEST_ASSERT_TRUE_MESSAGE(m.peakSensor <= targetRaw + 1.0f, "Post-flush overshoot exceeded +1.0 C");
 }
 
+void test_deep_cold_start_fast_plant_no_dbias_ramp_starvation() {
+    // Reproduces Dec 25 deep cold start (13.7 °C displayed = 28.7 °C raw) on slightly
+    // faster plant (k'=1.00, tau_s=29 s): dBias must remain 0 during the full-power ramp
+    // and settling must stay fast without exceeding +1.0 °C overshoot.
+    SyntheticStilosaPlant plant;
+    plant.k_p = 1.00f;
+    plant.tau_h = 16.0f;
+    plant.tau_s = 29.0f;
+    plant.dead_time_s = 4;
+    plant.a_bg = 0.0019f;
+    plant.a_gb = 0.0036f;
+    plant.a_ba = 0.00018f;
+    plant.init(28.7f, 28.7f);
+
+    StilosaThermalController ctrl;
+    ctrl.setGains(160.0f, 0.40f, 0.0f);
+
+    const float targetRaw = 108.0f;
+    float peakSensor = 0.0f;
+    int tReach92_5 = -1;
+    for (int s = 0; s < 300; ++s) {
+        const float out = ctrl.step(plant.ts, targetRaw, 0.0f, false, 20.0f, 0.0f);
+        TEST_ASSERT_TRUE(out >= 0.0f && out <= 1000.0f);
+        if (s < 85) {
+            TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, ctrl.getDisturbanceBias(),
+                                            "dBias must stay frozen during full-power cold ramp");
+        }
+        if (plant.ts > peakSensor) {
+            peakSensor = plant.ts;
+        }
+        if (tReach92_5 < 0 && plant.ts >= targetRaw - 0.5f) {
+            tReach92_5 = s;
+        }
+        plant.step1s(out / 1000.0f, 0.0f);
+    }
+
+    TEST_ASSERT_FLOAT_WITHIN(0.6f, targetRaw, plant.ts);
+    TEST_ASSERT_TRUE_MESSAGE(peakSensor <= targetRaw + 0.8f, "Deep cold start exceeded +0.8 C overshoot");
+    TEST_ASSERT_TRUE_MESSAGE(tReach92_5 > 0 && tReach92_5 <= 215, "Deep cold start took too long to reach 92.5 C");
+}
+
 void test_standby_and_nan_safety_reset() {
     StilosaThermalController ctrl;
     ctrl.setGains(160.0f, 0.40f, 0.0f);
@@ -161,6 +211,7 @@ int main(int, char **) {
     RUN_TEST(test_cold_start_fast_and_under_1c_overshoot);
     RUN_TEST(test_warm_grouphead_restart_under_1c_overshoot);
     RUN_TEST(test_flush_disturbance_recovery_no_overshoot);
+    RUN_TEST(test_deep_cold_start_fast_plant_no_dbias_ramp_starvation);
     RUN_TEST(test_standby_and_nan_safety_reset);
     return UNITY_END();
 }

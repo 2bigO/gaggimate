@@ -714,7 +714,7 @@ Customizations for this DeLonghi Stilosa live on branch **`keyvan-stilosa`** whi
 
 ### Custom Features on `keyvan-stilosa`
 1. **Stilosa Thermal Controller (`lib/GaggiMateController/src/peripherals/StilosaThermalController.h`, `Heater.cpp`):**
-   - 4-state coupled Boiler + Grouphead + Outer-Shell Sensor Luenberger observer + in-flight energy predictor (`k'=0.97 °C/s`, `τ_h=16 s`, `τ_s=31 s`, `L=4 s`) running at 1 Hz in raw sensor °C.
+   - 4-state coupled Boiler + Grouphead + Outer-Shell Sensor Luenberger observer + in-flight energy predictor (`k'=0.98 °C/s`, `τ_h=16 s`, `τ_s=28 s`, `L=4 s`, steady-state-only `dBias` adaptation) running at 1 Hz in raw sensor °C.
    - Recommended `/api/settings` PID string: `pid=160,0.40,0,0.75` (`Kp`=predictive proportional gain, `Ki`=conditional steady-state integral trim, `Kd=0`, `Kff`=flow feedforward).
    - **Instant A/B escape hatch (no reflash):** set a negative `Kd` (e.g. `pid=28,0.015,-896,0.30`) to bypass `StilosaThermalController` and revert to stock `SimplePID` (using `|Kd|`).
 2. **Local Wireless Push (`POST /api/ota/upload?cp=display|controller` in `WebUIPlugin.cpp`, PR #1136):**

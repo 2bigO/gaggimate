@@ -10,11 +10,12 @@
  * Custom 4-state Luenberger Disturbance-Observer Predictive Thermal Controller
  * tailor-fit to the DeLonghi Stilosa stainless boiler (GaggiMate Pro Rev 1.1).
  *
- * Fitted from live multi-session telemetry (cold start, overshoot/cooldown,
- * warm-grouphead restart, and back-to-back 9-bar shots; RMSE ≈ 0.20–0.55 °C):
- *   k'     = 0.97 °C/s  (full-power heating rate, C_b ≈ 1135 J/K @ 1100 W)
+ * Fitted from live multi-session telemetry (3 cold starts 13.7–30.4 °C,
+ * overshoot/cooldown, warm-grouphead restart, and back-to-back 9-bar shots;
+ * RMSE ≈ 0.36–0.50 °C):
+ *   k'     = 0.98 °C/s  (full-power heating rate, C_b ≈ 1122 J/K @ 1100 W)
  *   tau_h  = 16.0 s     (heater element thermal storage lag)
- *   tau_s  = 31.0 s     (boiler core -> outer-shell sensor lag)
+ *   tau_s  = 28.0 s     (boiler core -> outer-shell sensor lag)
  *   L      = 4 s        (pure transport dead time)
  *   a_bg   = 0.0019/s, a_gb = 0.0036/s (boiler <-> grouphead thermal sink)
  *   a_ba   = 0.00018/s  (ambient heat loss, T_amb = 22 °C raw)
@@ -31,9 +32,9 @@ class StilosaThermalController {
     static constexpr size_t DEAD_TIME_S = 4;
 
     // Identified physical constants for DeLonghi Stilosa (raw sensor °C)
-    static constexpr float K_P = 0.97f;
+    static constexpr float K_P = 0.98f;
     static constexpr float TAU_H = 16.0f;
-    static constexpr float TAU_S = 31.0f;
+    static constexpr float TAU_S = 28.0f;
     static constexpr float A_BG = 0.0019f;
     static constexpr float A_GB = 0.0036f;
     static constexpr float A_BA = 0.00018f;
@@ -112,7 +113,9 @@ class StilosaThermalController {
         const float innov = tempRaw - tS;
         tS += G_S * innov;
         tB += G_B * innov;
-        if (!activeFlow) {
+        // Only adapt steady-state heat-loss bias near equilibrium; adapting during a
+        // full-power ramp lets minor k'/tau_s mismatch pull dBias negative and starve hold power.
+        if (!activeFlow && qH < 0.30f && std::abs(setpointRaw - tempRaw) < 10.0f) {
             dBias = std::clamp(dBias - G_D * innov, -0.08f, 0.08f);
         }
 

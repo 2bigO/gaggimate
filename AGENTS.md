@@ -752,6 +752,17 @@ Customizations for this DeLonghi Stilosa live on branch **`keyvan-stilosa`** whi
 - **`cp` must be `display` or `controller`**; anything else returns `400`.
 - **Cancellation/disable cleanup:** `POST /api/settings` with `localOtaEnabled=false` cancels pending enable/upload confirmation and cleans staged upload state; navigating away from the overlay cancels upload confirmation.
 
+### Fork CI Capabilities (`2bigO/gaggimate`)
+- Fork workflows include `check.yml`, `ota-testbench.yml`, `build.yml`, `build-nightly.yml`, `pr-flash.yml`, and the fork-only `local-ota-production.yml`.
+- `local-ota-production.yml` runs the production-path suite and helper admission suite:
+  - `pio test -e native-controller -f test_local_ota_production`
+  - `pio test -e native -f test_local_ota`
+- `native-controller` compiles production `Controller.cpp` with `sim/platform` host shims and mock comms, using `scripts/embed_webui_pre.py` to generate the machine-profile schema. It pins PlatformIO install with `pip install --only-binary :all: platformio==6.2.0`.
+- `test/test_local_ota_production` exercises `Controller::startProcess()`, `Controller::tryReserveLocalOta()`, and the shared `processMutex` in both orderings (3 tests). `test/test_local_ota` covers helper admission and upload ownership (7 tests).
+- The fork-only workflow lives on `keyvan-stilosa`; it was intentionally removed from the upstream PR branch `feat/local-ota-upload` in commit `f603b5dc` so upstream CI does not carry fork-specific workflow additions.
+- Verified fork CI run on `keyvan-stilosa`: https://github.com/2bigO/gaggimate/actions/runs/51738082822 (passed).
+- Current `keyvan-stilosa` HEAD `cbc5400e` includes post-tag docs/test/CI commits; the running firmware baseline remains tag `v1.10.1-stilosa.3` at `0d4e9f76`.
+
 ### Tagging, Building & Pushing Patches
 Use semver tags `v<upstream-next-patch>-stilosa.<N>` (e.g. `v1.10.1-stilosa.3` on top of `v1.10.0`). Because `v1.10.1-stilosa.3 > v1.10.0` and `< v1.10.1` / `v1.11.0`, upstream `v1.10.0` won't trigger a false update badge while real upstream releases still show as available.
 
@@ -759,6 +770,7 @@ Use semver tags `v<upstream-next-patch>-stilosa.<N>` (e.g. `v1.10.1-stilosa.3` o
 # 1. Run native unit tests
 uvx --from platformio pio test -e native -f test_stilosa_thermal
 uvx --from platformio pio test -e native -f test_local_ota
+uvx --from platformio pio test -e native-controller -f test_local_ota_production
 
 # 2. Tag patch before building (auto_firmware_version.py embeds git describe into BUILD_GIT_VERSION)
 git tag v1.10.1-stilosa.3

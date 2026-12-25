@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install PlatformIO Core
-        run: pip install --upgrade platformio
+        run: pip install --only-binary :all: platformio==6.2.0
       - name: Run Controller production-path regression tests
         run: pio test -e native-controller -f test_local_ota_production
       - name: Run local OTA helper admission tests

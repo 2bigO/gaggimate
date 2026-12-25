@@ -10,8 +10,8 @@ This repository is pinned to the exact firmware running on the local DeLonghi St
 | **Controller Hardware** | `GaggiMate Pro Rev 1.1` |
 | **Display Hardware** | `LilyGo T-Display-S3-AMOLED-1.75` (SKU `H741-01`, panel `H0175Y003AM`, flat circular 1.75" 466×466) |
 | **Display Firmware** | `v1.10.1-stilosa.3` |
-| **Controller Firmware** | `v1.10.1-stilosa.3` |
-| **Pinned Git Commit** | `0d4e9f76250c828998a1c4723e5e31fe2c6a8175` (tag `v1.10.1-stilosa.3`) |
+| **Controller Firmware** | `v1.10.1-stilosa.4` |
+| **Pinned Git Commit** | `d664052c` (tag `v1.10.1-stilosa.4`; display at `v1.10.1-stilosa.3` / `0d4e9f76`) |
 | **mDNS Hostname** | `gaggimate.local` (service `_gaggimate._tcp`, port `80`) |
 | **Observed IPv4** | `192.168.0.83` (DHCP; re-resolve via mDNS if unreachable) |
 | **Capabilities** | Single boiler (`db=false`), pressure sensor (`cp=true`), pump dimmer (`cd=true`), BLE controller link (`lnk=ble`), LittleFS storage (`sd=false`, ~3.5 MB), no hardware scale (`hs=false`), saved BLE scale (`c4:bf:3d:01:5e:87`), no ToF/LED/tank/steam-level sensors |
@@ -761,7 +761,7 @@ Customizations for this DeLonghi Stilosa live on branch **`keyvan-stilosa`** whi
 - `test/test_local_ota_production` exercises `Controller::startProcess()`, `Controller::tryReserveLocalOta()`, and the shared `processMutex` in both orderings (3 tests). `test/test_local_ota` covers helper admission and upload ownership (7 tests).
 - The fork-only workflow lives on `keyvan-stilosa`; it was intentionally removed from the upstream PR branch `feat/local-ota-upload` in commit `f603b5dc` so upstream CI does not carry fork-specific workflow additions.
 - Verified fork CI run on `keyvan-stilosa`: https://github.com/2bigO/gaggimate/actions/runs/51738082822 (passed).
-- Post-tag commits on `keyvan-stilosa` add docs, native tests, and fork CI; the running firmware baseline remains tag `v1.10.1-stilosa.3` at `0d4e9f76`.
+- Post-tag commits on `keyvan-stilosa` add docs, native tests, and fork CI; the live firmware baseline is display `v1.10.1-stilosa.3` (`0d4e9f76`) and controller `v1.10.1-stilosa.4` (`d664052c`).
 
 ### Tagging, Building & Pushing Patches
 Use semver tags `v<upstream-next-patch>-stilosa.<N>` (e.g. `v1.10.1-stilosa.3` on top of `v1.10.0`). Because `v1.10.1-stilosa.3 > v1.10.0` and `< v1.10.1` / `v1.11.0`, upstream `v1.10.0` won't trigger a false update badge while real upstream releases still show as available.

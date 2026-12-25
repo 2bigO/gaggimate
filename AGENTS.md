@@ -761,7 +761,7 @@ Customizations for this DeLonghi Stilosa live on branch **`keyvan-stilosa`** whi
 - `test/test_local_ota_production` exercises `Controller::startProcess()`, `Controller::tryReserveLocalOta()`, and the shared `processMutex` in both orderings (3 tests). `test/test_local_ota` covers helper admission and upload ownership (7 tests).
 - The fork-only workflow lives on `keyvan-stilosa`; it was intentionally removed from the upstream PR branch `feat/local-ota-upload` in commit `f603b5dc` so upstream CI does not carry fork-specific workflow additions.
 - Verified fork CI run on `keyvan-stilosa`: https://github.com/2bigO/gaggimate/actions/runs/51738082822 (passed).
-- Current `keyvan-stilosa` HEAD `cbc5400e` includes post-tag docs/test/CI commits; the running firmware baseline remains tag `v1.10.1-stilosa.3` at `0d4e9f76`.
+- Post-tag commits on `keyvan-stilosa` add docs, native tests, and fork CI; the running firmware baseline remains tag `v1.10.1-stilosa.3` at `0d4e9f76`.
 
 ### Tagging, Building & Pushing Patches
 Use semver tags `v<upstream-next-patch>-stilosa.<N>` (e.g. `v1.10.1-stilosa.3` on top of `v1.10.0`). Because `v1.10.1-stilosa.3 > v1.10.0` and `< v1.10.1` / `v1.11.0`, upstream `v1.10.0` won't trigger a false update badge while real upstream releases still show as available.
@@ -779,9 +779,10 @@ git tag v1.10.1-stilosa.3
 uvx --from platformio pio run -e controller
 
 # 4. Build embedded Web UI + display firmware (needed only when display or web/ changes)
-(cd web && npm run build)
+(cd web && bun install --frozen-lockfile --ignore-scripts && bun run build)
 gzip -f web/dist/assets/*.js web/dist/assets/*.css
 python3 scripts/embed_webui.py --src web/dist --out src/display/webassets
+rm -f web/bun.lock
 uvx --from platformio pio run -e display
 
 # 5a. ONE-TIME display bootstrap (or after an upstream OTA overwrites the display):

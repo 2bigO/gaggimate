@@ -1,6 +1,6 @@
-# GaggiMate CLI Interaction Guide (`v1.10.0`)
+# GaggiMate CLI Interaction Guide (`v1.10.1-stilosa.3`)
 
-This repository is pinned to the exact firmware running on the local DeLonghi Stilosa GaggiMate machine.
+This repository is pinned to the exact firmware running on the local DeLonghi Stilosa GaggiMate machine (custom branch `keyvan-stilosa`).
 
 ## 1. Pinned Machine & Firmware Baseline
 
@@ -9,9 +9,9 @@ This repository is pinned to the exact firmware running on the local DeLonghi St
 | **Machine** | DeLonghi Stilosa (GaggiMate mod) |
 | **Controller Hardware** | `GaggiMate Pro Rev 1.1` |
 | **Display Hardware** | `LilyGo T-Display-S3-AMOLED-1.75` (SKU `H741-01`, panel `H0175Y003AM`, flat circular 1.75" 466×466) |
-| **Display Firmware** | `v1.10.0` |
-| **Controller Firmware** | `v1.10.0` |
-| **Pinned Git Commit** | `34bf9fc5f6cf89c9929636fc23092b75284092f9` (tag `v1.10.0`) |
+| **Display Firmware** | `v1.10.1-stilosa.3` |
+| **Controller Firmware** | `v1.10.1-stilosa.3` |
+| **Pinned Git Commit** | `0d4e9f76250c828998a1c4723e5e31fe2c6a8175` (tag `v1.10.1-stilosa.3`) |
 | **mDNS Hostname** | `gaggimate.local` (service `_gaggimate._tcp`, port `80`) |
 | **Observed IPv4** | `192.168.0.83` (DHCP; re-resolve via mDNS if unreachable) |
 | **Capabilities** | Single boiler (`db=false`), pressure sensor (`cp=true`), pump dimmer (`cd=true`), BLE controller link (`lnk=ble`), LittleFS storage (`sd=false`, ~3.5 MB), no hardware scale (`hs=false`), saved BLE scale (`c4:bf:3d:01:5e:87`), no ToF/LED/tank/steam-level sensors |
@@ -190,7 +190,7 @@ PY
 
 ### mDNS Service Discovery (`src/display/plugins/mDNSPlugin.cpp`)
 ```bash
-# Discover host, IPv4, port, and TXT version record (version=v1.10.0)
+# Discover host, IPv4, port, and TXT version record (version=v1.10.1-stilosa.3)
 avahi-browse -r -t _gaggimate._tcp
 
 # Resolve IPv4 directly
@@ -668,7 +668,7 @@ gm_ws send '{"tp":"req:ota-settings","rid":"o1"}' --expect res:ota-settings
 # gm_ws send '{"tp":"req:ota-settings","update":true,"channel":"latest"}' --expect res:ota-settings
 
 # Start OTA flash (DESTRUCTIVE/REBOOTS): cp = "" (both) | "display" | "controller"
-# Watch evt:ota-progress: phase 0=IDLE, 1=DISPLAY_FW, 2=DISPLAY_FS, 3=CONTROLLER_FW, 4=FINISHED, 5=FAILED
+# Watch evt:ota-progress: phase 0=IDLE, 1=DISPLAY_FW, 2=DISPLAY_FS, 3=CONTROLLER_FW, 4=FINISHED, 5=FAILED, 6=UNCONFIRMED
 # gm_ws send '{"tp":"req:ota-start","cp":""}' --fire-and-forget
 # gm_ws watch --count 0 --filter evt:ota-progress
 ```
@@ -698,7 +698,7 @@ When `homeAssistant=true` in `/api/settings`, the machine publishes discovery to
 
 ---
 
-## 13. Complete WebSocket Message Index (`v1.10.0`)
+## 13. Complete WebSocket Message Index (`v1.10.1-stilosa.3`)
 
 | Direction | `tp` | Source |
 | --- | --- | --- |
@@ -718,52 +718,58 @@ Customizations for this DeLonghi Stilosa live on branch **`keyvan-stilosa`** whi
    - Recommended `/api/settings` PID string: `pid=160,0.40,0,0.75` (`Kp`=predictive proportional gain, `Ki`=conditional steady-state integral trim, `Kd=0`, `Kff`=flow feedforward).
    - **Instant A/B escape hatch (no reflash):** set a negative `Kd` (e.g. `pid=28,0.015,-896,0.30`) to bypass `StilosaThermalController` and revert to stock `SimplePID` (using `|Kd|`).
 2. **Local Wireless Push (`POST /api/ota/upload?cp=display|controller` in `WebUIPlugin.cpp`, PR #1136):**
-   - Gated behind default-off NVS setting `localOtaEnabled` (`403` when off). Toggle in **Settings → System & Updates** or enable via `curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "localOtaEnabled=true"`.
-   - `POST /api/ota/upload?cp=display` streams the display image directly to the inactive ESP32 OTA partition (`esp_ota_*`), sets the boot partition, and reboots (`200` + `{"ok":true,"component":"display","restarting":true}`).
-   - `POST /api/ota/upload?cp=controller` writes the controller image to LittleFS staging file `/board-firmware.bin.tmp`, renames it to `/board-firmware.bin` (`CONTROLLER_FIRMWARE_PATH` in `lib/OTA/src/ControllerOTA.h:9`), returns `202` + `{"ok":true,"component":"controller","status":"flashing_over_link"}`, then `WebUIPlugin::loop()` sets `localControllerOtaPending` and calls `ota->flashLocalController(...)` → `ControllerOTA::flashLocalFile()` → `transfer()` over the active BLE `OtaSender` (`evt:ota-progress` phase `3` controller FW → phase `4` finished, or `5` failed).
+   - Gated behind default-off NVS setting `localOtaEnabled` (`403` when off). Enabling via **Settings → System & Updates** or `POST /api/settings` with `localOtaEnabled=true` returns `localOtaPendingConfirmation=true` and does **not** enable until confirmed on the physical display. Headless builds reject enablement and uploads with `403` because no confirmation UI exists.
+   - Confirmation uses the brew-style overlay on the display: press the right-side play/confirm icon (`confirm_ignore_button`) to approve; press the left-side back arrow (`confirm_back_button`) or navigate away to cancel. Enable confirmation expires after 60s; upload confirmation remains pending until confirmed or cancelled.
+   - `POST /api/ota/upload?cp=display` stages the display image in the inactive ESP32 OTA partition (`esp_ota_*`) and returns `202` + `{"ok":true,"component":"display","status":"awaiting_confirmation"}`. Confirmation selects the boot partition and schedules reboot (`pendingRestartAt`); cancellation/disable cleans up staged state.
+   - `POST /api/ota/upload?cp=controller` writes the controller image to LittleFS staging file `/board-firmware.bin.tmp`, renames it to `/board-firmware.bin` (`CONTROLLER_FIRMWARE_PATH` in `lib/OTA/src/ControllerOTA.h:9`), and returns `202` + `{"ok":true,"component":"controller","status":"awaiting_confirmation"}`. Confirmation sets `localControllerOtaPending`; `WebUIPlugin::loop()` calls `ota->flashLocalController(...)` → `ControllerOTA::flashLocalFile()` → `transfer()` over the active BLE `OtaSender` (`evt:ota-progress` phase `3` controller FW → phase `4` finished, or `5` failed / `6` unconfirmed).
    - The controller must be powered and BLE link up (`lnk=ble`, `sys=ready`, no active process) before the controller push. USB-C to the display is only needed for the one-time display bootstrap or recovery; wireless pushes need no USB-C.
    - Built controller binary path: `.pio/build/controller/firmware.bin`; `scripts/release.sh` copies it to `board-firmware.bin` for release bundles.
 
-### Local Wireless OTA Upload Flow (verified on `v1.10.1-stilosa.2`)
-1. Ensure display is booted and `sys.s == "ready"`; controller powered and BLE link up (`lnk=ble`).
+### Local Wireless OTA Upload Flow (verified on `v1.10.1-stilosa.3`)
+1. Ensure display is booted and `sys.s == "ready"`; controller powered and BLE link up (`lnk=ble`); no active process/autotune and `updating=false`.
 2. Enable local upload endpoint:
-   `curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "localOtaEnabled=true" | jq '{localOtaEnabled}'`
+   `curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "localOtaEnabled=true" | jq '{localOtaEnabled, localOtaPendingConfirmation}'`
+   Expected `{"localOtaEnabled":false,"localOtaPendingConfirmation":true}`. On the display overlay press the right-side play/confirm icon (`confirm_ignore_button`) to approve; press the left-side back arrow (`confirm_back_button`) or navigate away to cancel. Enable confirmation expires after 60s and cancels. After approval, `localOtaEnabled=true`.
 3. Upload controller firmware with explicit binary Content-Type:
    `curl -4 -sS -m 60 -H 'Content-Type: application/octet-stream' -X POST --data-binary @.pio/build/controller/firmware.bin "${GM_URL}/api/ota/upload?cp=controller" | jq .`
-   Expected HTTP `202`: `{"ok":true,"component":"controller","status":"flashing_over_link"}`. The endpoint returns before BLE transfer completes; monitor `evt:ota-progress` via `/ws` (`phase=3` controller FW, `phase=4` finished, `phase=5` failed).
+   Expected HTTP `202`: `{"ok":true,"component":"controller","status":"awaiting_confirmation"}`. On the display overlay press the right-side play/confirm icon to approve; press the left-side back arrow or navigate away to cancel and discard the staged file. After approval, `WebUIPlugin::loop()` flashes the controller over BLE; monitor `evt:ota-progress` (`phase=3` controller FW, `phase=4` finished, `phase=5` failed, `phase=6` unconfirmed).
 4. Verify completion with `req:ota-settings`:
-   - `displayVersion` and `controllerVersion` should both be the built tag (e.g. `v1.10.1-stilosa.2`), `updating=false`, `controllerTaskHealth=true`.
+   - `displayVersion` and `controllerVersion` should both be the built tag (e.g. `v1.10.1-stilosa.3`), `updating=false`, `controllerTaskHealth=true`. New firmware refreshes `controllerVersion` on reconnect; allow a reconnect after controller reboot before checking.
    - `spiffsUsed` diagnostic: baseline ~135,168 B; while controller image is staged ~876,544 B (baseline + 737,696 B firmware); after successful flash it returns to baseline because `flashLocalFile()` removes `/board-firmware.bin`.
 5. Apply tuned PID gains after controller flash:
    `curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "pid=160,0.40,0,0.75" | jq '{pid}'`
-6. For display updates, use the same endpoint with `cp=display` and `-H 'Content-Type: application/octet-stream'`; response `200` triggers reboot.
+6. For display updates, use the same endpoint with `cp=display` and a longer timeout:
+   `curl -4 -sS -m 180 -H 'Content-Type: application/octet-stream' -X POST --data-binary @.pio/build/display/firmware.bin "${GM_URL}/api/ota/upload?cp=display" | jq .`
+   Expected HTTP `202`: `{"ok":true,"component":"display","status":"awaiting_confirmation"}`. On the display overlay press the right-side play/confirm icon to approve; press the left-side back arrow or navigate away to cancel. After approval, the boot partition is selected and the display reboots. A 60s timeout can abort the display upload before the response arrives; 180s worked for the ~4 MB display image.
 
 ### Gotchas
 - **Content-Type gotcha (critical):** `curl --data-binary` defaults to `Content-Type: application/x-www-form-urlencoded`. ESPAsyncWebServer's `WebRequest.cpp` treats that as a plain POST and parses form chars instead of invoking the binary body callback (`handleLocalOtaUploadBody`), so uploads stall around ~134 KB / can end with `curl: (56) Recv failure: Connection reset by peer`. Always send `-H 'Content-Type: application/octet-stream'` (the web UI does this in `web/src/pages/Settings/tabs/SystemTab.jsx`).
+- **Confirmation overlay gotcha:** local OTA enable and upload require physical display confirmation. Press the right-side play/confirm icon (`confirm_ignore_button`) to approve; press the left-side back arrow (`confirm_back_button`) or navigate away to cancel. Enable confirmation expires after 60s; upload confirmation remains pending until confirmed or cancelled. Headless builds return `403`.
+- **Display upload timeout:** use `-m 180` for display firmware; a 60s timeout can abort before the response arrives. Controller uploads use `-m 60` and return `202 awaiting_confirmation` before BLE transfer completes.
 - **Controller power/BLE gotcha:** if the controller is unplugged/powered off, `ControllerOTA::flashLocalFile()` sees `sender->isLinkUp() == false` and fails before transfer. USB-C to display does not power the controller. Plug the machine into power and confirm BLE link before retrying.
-- **Active process / update guard:** upload returns `409` if `controller->isActive()` or `updating || localControllerOtaPending`; stop active process and wait for `updating=false`.
+- **Active process / update guard:** upload returns `409` if active process, autotune, updating, pending restart, pending controller flash, or local OTA reservation; stop active process/autotune and wait for `updating=false`.
 - **Image validation:** body must start with ESP32 image magic `0xE9` and be non-empty; otherwise `400`/`500` error JSON.
 - **`cp` must be `display` or `controller`**; anything else returns `400`.
-- **UI label gibberish:** the embedded web UI in this branch can show garbled labels (e.g. `pdOr5g`) in Settings; this is cosmetic and does not affect the upload API. Leave as-is unless fixing web UI localization/build.
+- **Cancellation/disable cleanup:** `POST /api/settings` with `localOtaEnabled=false` cancels pending enable/upload confirmation and cleans staged upload state; navigating away from the overlay cancels upload confirmation.
 
 ### Tagging, Building & Pushing Patches
-Use semver tags `v<upstream-next-patch>-stilosa.<N>` (e.g. `v1.10.1-stilosa.1` on top of `v1.10.0`). Because `v1.10.1-stilosa.1 > v1.10.0` and `< v1.10.1` / `v1.11.0`, upstream `v1.10.0` won't trigger a false update badge while real upstream releases still show as available.
+Use semver tags `v<upstream-next-patch>-stilosa.<N>` (e.g. `v1.10.1-stilosa.3` on top of `v1.10.0`). Because `v1.10.1-stilosa.3 > v1.10.0` and `< v1.10.1` / `v1.11.0`, upstream `v1.10.0` won't trigger a false update badge while real upstream releases still show as available.
 
 ```bash
 # 1. Run native unit tests
 uvx --from platformio pio test -e native -f test_stilosa_thermal
+uvx --from platformio pio test -e native -f test_local_ota
 
 # 2. Tag patch before building (auto_firmware_version.py embeds git describe into BUILD_GIT_VERSION)
-git tag v1.10.1-stilosa.1
+git tag v1.10.1-stilosa.3
 
 # 3. Build controller firmware (~12s)
 uvx --from platformio pio run -e controller
 
 # 4. Build embedded Web UI + display firmware (needed only when display or web/ changes)
-(cd web && bun install --frozen-lockfile --ignore-scripts && bun run build)
-gzip -f web/dist/assets/*.js web/dist/assets/*.css web/dist/*.html
+(cd web && npm run build)
+gzip -f web/dist/assets/*.js web/dist/assets/*.css
 python3 scripts/embed_webui.py --src web/dist --out src/display/webassets
-rm -f web/bun.lock
 uvx --from platformio pio run -e display
 
 # 5a. ONE-TIME display bootstrap (or after an upstream OTA overwrites the display):
@@ -771,17 +777,21 @@ uvx --from platformio pio run -e display
 uvx --from platformio pio run -e display -t upload
 
 # 5b. WIRELESS pushes thereafter (no USB needed for either chip!):
-#     First ensure localOtaEnabled=true (via Settings -> System & Updates, or CLI):
-curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "localOtaEnabled=true" | jq '{localOtaEnabled}'
+#     Enable local OTA (requires physical display confirmation; see flow above):
+curl -4 -sS -X POST "${GM_URL}/api/settings" --data-urlencode "localOtaEnabled=true" | jq '{localOtaEnabled, localOtaPendingConfirmation}'
+#     Press display right-side play/confirm icon to approve enablement.
 
 #     Push controller over Wi-Fi -> BLE (~30s; monitor via evt:ota-progress):
 #     IMPORTANT: use binary Content-Type; curl's default form-urlencoded stalls the upload.
 curl -4 -sS -m 60 -H 'Content-Type: application/octet-stream' -X POST --data-binary @.pio/build/controller/firmware.bin \
   "${GM_URL}/api/ota/upload?cp=controller" | jq .
 
-#     Push display over Wi-Fi (reboots automatically):
-curl -4 -sS -m 60 -H 'Content-Type: application/octet-stream' -X POST --data-binary @.pio/build/display/firmware.bin \
+#     Press display right-side play/confirm icon to approve controller flash.
+
+#     Push display over Wi-Fi (reboots after confirmation):
+curl -4 -sS -m 180 -H 'Content-Type: application/octet-stream' -X POST --data-binary @.pio/build/display/firmware.bin \
   "${GM_URL}/api/ota/upload?cp=display" | jq .
+#     Press display right-side play/confirm icon to approve display flash/restart.
 
 # 6. Apply recommended Stilosa observer gains after flashing controller:
 curl -4 -sS -X POST "${GM_URL}/api/settings" \
